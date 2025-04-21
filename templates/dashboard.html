@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Emoji Trend Comparison</title>
+    <style>
+        body { font-family: Arial; padding: 20px; }
+        form { margin-bottom: 30px; }
+        label { display: block; margin: 10px 0 5px; }
+    </style>
+</head>
+<body>
+    <h1>Emoji Trend Comparison (Batch vs Real-time)</h1>
+
+    <form method="POST">
+        <label>Start Time:</label>
+        <input type="text" name="start_time" placeholder="2025-04-07 10:21:24.562027" required>
+
+        <label>End Time:</label>
+        <input type="text" name="end_time" placeholder="2025-04-07 11:21:24.562027" required>
+
+        <button type="submit">Compare</button>
+    </form>
+
+    {% if result %}
+        <h3>Results ({{ result.start_time }} to {{ result.end_time }})</h3>
+        <ul>
+            <li><strong>Batch Emoji:</strong> {{ result.batch_emoji }} ({{ result.batch_count }})</li>
+            <li><strong>Real-Time Emoji:</strong> {{ result.realtime_emoji }} ({{ result.realtime_count }})</li>
+        </ul>
+
+        <div>
+            {{ plot_json|safe }}
+        </div>
+    {% endif %}
+</body>
+</html>
