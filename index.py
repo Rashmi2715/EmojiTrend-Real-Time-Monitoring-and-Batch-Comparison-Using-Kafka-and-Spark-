@@ -1,78 +1,280 @@
-from flask import Flask, render_template, request
+from flask import Flask, render_template, request, jsonify
+from kafka import KafkaProducer
+from emoji_dict import emoji_meanings
+import json
+import random
 import psycopg2
-import pandas as pd
-import plotly.graph_objs as go
-from datetime import datetime
+from datetime import datetime, timedelta
+import threading
+import time
 
 app = Flask(__name__)
 
-# PostgreSQL connection config
-conn_config = {
-    "dbname": "emoji_stream_db",
-    "user": "rashmi",
-    "password": "2715",
-    "host": "localhost",
-    "port": "5432"
-}
+# Kafka Producer setup
+producer = KafkaProducer(
+    bootstrap_servers='localhost:9092',
+    value_serializer=lambda m: json.dumps(m).encode('utf-8')
+)
 
-def get_batch_result(start, end):
-    with psycopg2.connect(**conn_config) as conn:
-        query = """
-            SELECT emoji, COUNT(*) AS count
-            FROM emoji_reactions
-            WHERE timestamp BETWEEN %s AND %s
-            GROUP BY emoji
-            ORDER BY count DESC
-            LIMIT 1;
-        """
-        df = pd.read_sql(query, conn, params=(start, end))
-    return df.iloc[0] if not df.empty else None
+# PostgreSQL connection function
+def get_db_connection():
+    conn = psycopg2.connect(
+        dbname="emoji_stream_db",
+        user="rashmi",
+        password="2715",
+        host="localhost",
+        port="5432"
+    )
+    conn.autocommit = True
+    return conn
 
-def get_real_time_result(end_time):
-    with psycopg2.connect(**conn_config) as conn:
-        query = """
-            SELECT emoji, count
-            FROM emoji_trending
-            WHERE inserted_at <= %s
-            ORDER BY inserted_at DESC
-            LIMIT 1;
-        """
-        df = pd.read_sql(query, conn, params=(end_time,))
-    return df.iloc[0] if not df.empty else None
-
-@app.route("/", methods=["GET", "POST"])
+# Dashboard routes
+@app.route('/')
 def dashboard():
-    result = None
-    plot_json = None
+    return render_template('dashboard.html')
 
-    if request.method == "POST":
-        start_time = request.form["start_time"]
-        end_time = request.form["end_time"]
+@app.route('/api/emoji_trends/realtime', methods=['GET'])
+def get_realtime_trends():
+    """Get real-time emoji trends from emoji_trending table with date range filter"""
+    try:
+        # Get query parameters for date range
+        start_date = request.args.get('start_date')
+        end_date = request.args.get('end_date')
+        limit = request.args.get('limit', default=10, type=int)
+        
+        # Fallback to hours-based query if date parameters aren't provided
+        hours = request.args.get('hours', default=24, type=int)
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        if start_date and end_date:
+            # Query using explicit date range
+            cursor.execute("""
+                SELECT emoji, count, inserted_at 
+                FROM emoji_trending
+                WHERE inserted_at BETWEEN %s AND %s
+                ORDER BY inserted_at DESC
+                LIMIT %s
+            """, (start_date, end_date, limit))
+        else:
+            # Fallback to hours-based query
+            cursor.execute("""
+                SELECT emoji, count, inserted_at 
+                FROM emoji_trending
+                WHERE inserted_at > NOW() - INTERVAL '%s hours'
+                ORDER BY inserted_at DESC
+                LIMIT %s
+            """, (hours, limit))
+        
+        result = cursor.fetchall()
+        trends = []
+        
+        for row in result:
+            trends.append({
+                "emoji": row[0],
+                "count": row[1],
+                "timestamp": row[2].isoformat() if row[2] else None
+            })
+            
+        cursor.close()
+        conn.close()
+        
+        return jsonify(trends)
+    
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
-        start_dt = datetime.fromisoformat(start_time)
-        end_dt = datetime.fromisoformat(end_time)
+@app.route('/api/emoji_trends/batch', methods=['GET'])
+def get_batch_trends():
+    """Get batch-processed emoji trends from emoji_usage_stats table with date range filter"""
+    try:
+        # Get query parameters for date range
+        start_date = request.args.get('start_date')
+        end_date = request.args.get('end_date')
+        limit = request.args.get('limit', default=10, type=int)
+        
+        # Fallback to hours-based query
+        hours = request.args.get('hours', default=24, type=int)
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        if start_date and end_date:
+            # Query using explicit date range
+            cursor.execute("""
+                SELECT emoji, count, time_window 
+                FROM emoji_usage_stats
+                WHERE time_window BETWEEN %s AND %s
+                ORDER BY time_window DESC
+                LIMIT %s
+            """, (start_date, end_date, limit))
+        else:
+            # Fallback to hours-based query
+            cursor.execute("""
+                SELECT emoji, count, time_window 
+                FROM emoji_usage_stats
+                WHERE time_window > NOW() - INTERVAL '%s hours'
+                ORDER BY time_window DESC
+                LIMIT %s
+            """, (hours, limit))
+        
+        result = cursor.fetchall()
+        trends = []
+        
+        for row in result:
+            trends.append({
+                "emoji": row[0],
+                "count": row[1],
+                "timestamp": row[2].isoformat() if row[2] else None
+            })
+            
+        cursor.close()
+        conn.close()
+        
+        return jsonify(trends)
+    
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
-        batch = get_batch_result(start_dt, end_dt)
-        realtime = get_real_time_result(end_dt)
+@app.route('/api/emoji_trends/comparison', methods=['GET'])
+def get_trend_comparison():
+    """Get both real-time and batch emoji trends with date range filter"""
+    try:
+        # Get query parameters for date range
+        start_date = request.args.get('start_date')
+        end_date = request.args.get('end_date')
+        emoji = request.args.get('emoji', default=None, type=str)
+        
+        # Fallback to hours-based filter
+        hours = request.args.get('hours', default=24, type=int)
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Data for specified emoji or all emojis
+        emoji_filter = ""
+        
+        if emoji and emoji != 'all':
+            emoji_filter = "AND emoji = %s"
+        
+        # Prepare query parameters
+        if start_date and end_date:
+            # Using explicit date range
+            params = [start_date, end_date]
+            time_condition = "inserted_at BETWEEN %s AND %s"
+            time_condition_batch = "time_window BETWEEN %s AND %s"
+        else:
+            # Fallback to hours-based query
+            params = [hours]
+            time_condition = "inserted_at > NOW() - INTERVAL '%s hours'"
+            time_condition_batch = "time_window > NOW() - INTERVAL '%s hours'"
+        
+        if emoji and emoji != 'all':
+            params.append(emoji)
+        
+        # Query for real-time data
+        query_realtime = f"""
+            SELECT emoji, count, inserted_at 
+            FROM emoji_trending
+            WHERE {time_condition}
+            {emoji_filter}
+            ORDER BY inserted_at ASC
+        """
+        
+        cursor.execute(query_realtime, params)
+        realtime_results = cursor.fetchall()
+        realtime_data = []
+        
+        for row in realtime_results:
+            realtime_data.append({
+                "emoji": row[0],
+                "count": row[1],
+                "timestamp": row[2].isoformat() if row[2] else None
+            })
+        
+        # Query for batch data (restart with the same params)
+        if start_date and end_date:
+            params = [start_date, end_date]
+        else:
+            params = [hours]
+            
+        if emoji and emoji != 'all':
+            params.append(emoji)
+            
+        query_batch = f"""
+            SELECT emoji, count, time_window 
+            FROM emoji_usage_stats
+            WHERE {time_condition_batch}
+            {emoji_filter}
+            ORDER BY time_window ASC
+        """
+        
+        cursor.execute(query_batch, params)
+        batch_results = cursor.fetchall()
+        batch_data = []
+        
+        for row in batch_results:
+            batch_data.append({
+                "emoji": row[0],
+                "count": row[1],
+                "timestamp": row[2].isoformat() if row[2] else None
+            })
+            
+        cursor.close()
+        conn.close()
+        
+        return jsonify({
+            "realtime": realtime_data,
+            "batch": batch_data
+        })
+    
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
-        result = {
-            "start_time": start_dt,
-            "end_time": end_dt,
-            "batch_emoji": batch["emoji"] if batch is not None else "N/A",
-            "batch_count": int(batch["count"]) if batch is not None else 0,
-            "realtime_emoji": realtime["emoji"] if realtime is not None else "N/A",
-            "realtime_count": int(realtime["count"]) if realtime is not None else 0,
-        }
-
-        # Plot comparison
-        fig = go.Figure(data=[
-            go.Bar(name="Batch", x=["Emoji"], y=[result["batch_count"]], text=[result["batch_emoji"]]),
-            go.Bar(name="Real-Time", x=["Emoji"], y=[result["realtime_count"]], text=[result["realtime_emoji"]])
-        ])
-        fig.update_layout(barmode="group", title="Emoji Usage Comparison", yaxis_title="Count")
-        plot_json = fig.to_html(full_html=False)
-
-    return render_template("dashboard.html", result=result, plot_json=plot_json)
-
-if __name__ == "__main__":
-    app.run(debug=True)
+@app.route('/api/emojis', methods=['GET'])
+def get_unique_emojis():
+    """Get list of all unique emojis in the database"""
+    try:
+        # Get query parameters for date range to filter emojis
+        start_date = request.args.get('start_date')
+        end_date = request.args.get('end_date')
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Query to get unique emojis from both tables with optional date filter
+        if start_date and end_date:
+            cursor.execute("""
+                SELECT DISTINCT emoji FROM (
+                    SELECT emoji FROM emoji_trending
+                    WHERE inserted_at BETWEEN %s AND %s
+                    UNION
+                    SELECT emoji FROM emoji_usage_stats
+                    WHERE time_window BETWEEN %s AND %s
+                ) AS unique_emojis
+                ORDER BY emoji
+            """, (start_date, end_date, start_date, end_date))
+        else:
+            cursor.execute("""
+                SELECT DISTINCT emoji FROM (
+                    SELECT emoji FROM emoji_trending
+                    UNION
+                    SELECT emoji FROM emoji_usage_stats
+                ) AS unique_emojis
+                ORDER BY emoji
+            """)
+        
+        result = cursor.fetchall()
+        emojis = [row[0] for row in result]
+            
+        cursor.close()
+        conn.close()
+        
+        return jsonify(emojis)
+    
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+        
+if __name__ == '__main__':
+    app.run(debug=True, port=5001)

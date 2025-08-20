@@ -1,5 +1,5 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, to_json, struct, rank, date_trunc, current_timestamp, expr
+from pyspark.sql.functions import col, to_json, struct, rank, current_timestamp, expr
 from pyspark.sql.window import Window as W
 import sys
 
@@ -70,11 +70,9 @@ print(f"🕒 Current time: {current_time_value}")
 
 # Define dynamic start time
 start_time_expr = f"current_timestamp() - INTERVAL {interval_expr}"
-start_time = expr(start_time_expr)
-
-# Evaluate the start time for printing
 start_time_value = spark.sql(f"SELECT {start_time_expr}").collect()[0][0]
 print(f"🕒 Start time for the window: {start_time_value}")
+start_time = expr(start_time_expr)
 
 # Filter data to records within the selected window
 emoji_df = emoji_df.filter(col("timestamp").between(start_time, current_time))
@@ -84,28 +82,28 @@ if emoji_df.count() == 0:
     print(f"❌ No data available for the last {interval_expr}.")
     sys.exit(1)
 
-# Truncate timestamp to align by window
-emoji_df = emoji_df.withColumn("window_start", date_trunc(window_duration, col("timestamp")))
+# Aggregate by emoji (no window)
+aggregated_df = emoji_df.groupBy("emoji").count()
 
-# Aggregate by emoji and window
-aggregated_df = emoji_df.groupBy("window_start", "emoji").count()
-
-# Rank emojis per window
+# Rank emojis globally across entire interval
 ranked_df = aggregated_df.withColumn(
     "rank",
     rank().over(
-        W.partitionBy("window_start").orderBy(col("count").desc())
+        W.orderBy(col("count").desc())
     )
 )
 
-# Select top emojis
+# Select top emojis only (handle ties)
 top_emoji_df = ranked_df.filter(col("rank") == 1).drop("rank")
+
+# Add the window time for metadata
+top_emoji_df = top_emoji_df.withColumn("time_window", current_time)
 
 # Prepare for Kafka
 output_df = top_emoji_df.select(
     col("emoji"),
     col("count"),
-    col("window_start").alias("time_window")
+    col("time_window")
 ).withColumn("value", to_json(struct("emoji", "count", "time_window"))) \
  .selectExpr("CAST(value AS STRING) AS value")
 

@@ -63,7 +63,7 @@ def write_top_emoji(batch_df, epoch_id):
 # Start the query with a 5-second trigger
 query = emoji_counts.writeStream \
     .outputMode("complete") \
-    .trigger(processingTime="5 seconds") \
+    .trigger(processingTime="2 seconds") \
     .foreachBatch(write_top_emoji) \
     .option("checkpointLocation", "/tmp/global_emoji_trending_checkpoint") \
     .start()

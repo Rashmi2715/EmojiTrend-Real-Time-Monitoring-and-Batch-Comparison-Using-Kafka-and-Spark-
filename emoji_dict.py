@@ -1,5 +1,5 @@
 emoji_meanings = {
-    "🔥": "Intense moment",
+    "🔥": "Benkiiiii",
     "💥": "Powerful shot",
     "😱": "Shocking moment",
     "🙌": "Celebration",
